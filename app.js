@@ -8,20 +8,34 @@ let chosen=0,step=0,running=false,timer,ac;
 const pulses=Array(8).fill(-10000),pads=[],songButtons=[];
 function activateAudio(){ac??=new AudioContext();if(ac.state==='suspended')return ac.resume();return Promise.resolve()}
 function strike(i,d=.35,hz=freq[i]){pulses[i]=performance.now();const now=ac.currentTime;[1,2,3,4].forEach((h,j)=>{const o=ac.createOscillator(),g=ac.createGain();o.frequency.value=hz*h;g.gain.setValueAtTime(.0001,now);g.gain.exponentialRampToValueAtTime([.22,.075,.034,.014][j],now+.008);g.gain.exponentialRampToValueAtTime(.0001,now+Math.min(1.8,d+.4)/(1+j*.3));o.connect(g).connect(ac.destination);o.start();o.stop(now+2)});}
-function stop(){$('#stagePlay').textContent='Tocar';clearTimeout(timer);running=false;$('#play').textContent='▶   Tocar música';$('#status').textContent='Em repouso'}
+function stop(){if(typeof ac!=='undefined'&&ac)for(const o of voices)o.stop();$('#stagePlay').textContent='Tocar';clearTimeout(timer);running=false;$('#play').textContent='▶   Tocar música';$('#status').textContent='Em repouso'}
 let imported=null, fileRequest=0;
 function eventos(){return chosen===-1?imported.eventos:score(songs[chosen][1]).map(([i,beats])=>({beats,notas:[{i,dur:beats,nome:notes[i]}]}))}
+let deadline=0,voices=new Set();
+function midiStrike(n,beat){
+  pulses[n.i]=performance.now();
+  if(voices.size>=48)return;
+  const osc=ac.createOscillator(),gain=ac.createGain(),now=ac.currentTime;
+  const length=Math.min(1.5,Math.max(.045,n.dur*beat));
+  osc.type='triangle';osc.frequency.value=n.hz;gain.gain.setValueAtTime(.0001,now);
+  gain.gain.exponentialRampToValueAtTime(.035*n.velocity/127+.001,now+.005);
+  gain.gain.exponentialRampToValueAtTime(.0001,now+length+.04);
+  osc.connect(gain).connect(ac.destination);voices.add(osc);
+  osc.onended=()=>{voices.delete(osc);osc.disconnect();gain.disconnect()};
+  osc.start();osc.stop(now+length+.05);
+}
 function next(){
   const seq=eventos();
   if(step>=seq.length){stop();return}
   const ev=seq[step++], beat=60/Number($('#tempo').value);
-  ev.notas.forEach(n=>strike(n.i,n.dur*beat,n.hz));
+  if(chosen===-1&&imported.midi)ev.notas.forEach(n=>midiStrike(n,beat));
+  else ev.notas.forEach(n=>strike(n.i,n.dur*beat,n.hz));
   $('#progress').value=step/seq.length;
-  $('#status').textContent=ev.notas.length?'Tocando · '+ev.notas.map(n=>n.nome).join(' + '):'Pausa';
-  timer=setTimeout(next,ev.beats*beat*1000);
+  $('#status').textContent=ev.notas.length?'Tocando · '+ev.notas.slice(0,8).map(n=>n.nome).join(' + '):'Pausa';
+  deadline+=ev.beats*beat*1000;timer=setTimeout(next,Math.max(0,deadline-performance.now()));
 }
 songs.forEach(([name],i)=>{let b=document.createElement('button');b.className='song';b.innerHTML='<span>♫</span>'+name;b.onclick=()=>{stop();chosen=i;step=0;$('#progress').value=0;songButtons.forEach((v,j)=>{v.classList.toggle('active',j===i);v.setAttribute('aria-pressed',j===i)})};$('.songs').append(b);songButtons.push(b)});songButtons[0].click();
-$('#play').onclick=async()=>{if(running){stop();$('#play').textContent='▶   Continuar';return}const audioReady=activateAudio();showStage();await audioReady;if(step>=eventos().length)step=0;running=true;$('#stagePlay').textContent='Pausar';$('#play').textContent='Ⅱ   Pausar';next()};
+$('#play').onclick=async()=>{if(running){stop();$('#play').textContent='▶   Continuar';return}const audioReady=activateAudio();showStage();await audioReady;if(step>=eventos().length)step=0;deadline=performance.now();running=true;$('#stagePlay').textContent='Pausar';$('#play').textContent='Ⅱ   Pausar';next()};
 $('#tempo').oninput=e=>$('#bpm').textContent=e.target.value+' BPM';
 async function manual(i){await activateAudio();strike(i)}
 notes.forEach((n,i)=>{let b=document.createElement('button');b.className='pad';b.innerHTML=n+'<small>'+letters[i].toUpperCase()+'</small>';b.onclick=()=>manual(i);$('.pads').append(b);pads.push(b)});
@@ -84,9 +98,13 @@ async function readFile(file){
      const leitura=await lerImagem(file,$('#clave').value);if(req!==fileRequest)return;
      $('#transcricao').value=leitura.join(' ');$('#review').hidden=false;
      $('#info').textContent=leitura.length+' notas estimadas. Confira alturas e ritmo antes de tocar.';
-   }else{const dados=lerPartitura(await file.text());if(req===fileRequest)installScore(dados,file.name)}
+   }else{const dados=/\.midi?$/i.test(file.name)?lerMidi(await file.arrayBuffer()):lerPartitura(await file.text());if(req===fileRequest)installScore(dados,file.name)}
  }catch(err){if(req===fileRequest)$('#info').textContent=err.message}
 }
 $('#arquivo').onchange=e=>{if(e.target.files[0]){currentFile=e.target.files[0];readFile(currentFile);e.target.value=''}};
 $('#clave').onchange=()=>{if(currentFile&&/\.(png|webp|jpe?g)$/i.test(currentFile.name))readFile(currentFile)};
 $('#useImage').onclick=()=>{try{installScore(notasRevisadas($('#transcricao').value),currentFile.name);$('#play').click()}catch(err){$('#info').textContent=err.message}};
+
+$('#rush').onclick=()=>{if(chosen===-1&&imported?.midi&&currentFile===rushSource){$('#play').click();return}$('#info').textContent='Escolha o seu MIDI de Rush E Impossible. O arquivo fica neste dispositivo.';$('#rushFile').click()};
+let rushSource=null;
+$('#rushFile').onchange=async e=>{const f=e.target.files[0];if(!f)return;currentFile=f;const before=imported;await readFile(f);if(imported!==before&&imported?.midi){rushSource=f;$('#rush').textContent='Rush E · tocar MIDI escolhido';$('#play').click()}e.target.value=''};
